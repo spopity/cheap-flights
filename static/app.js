@@ -112,7 +112,8 @@ function picker(host, label, from) {   // from: the airports to show direct flig
   input.addEventListener("blur", () => { commit(); close(); });
   return { get: () => { commit(); return [...value]; }, set: v => { value = [...(v || [])]; input.value = ""; close(); chips(); } };
 }
-const cityOf = code => { const a = airports.find(x => x.code === code); return a ? a.city || a.name : code; };
+const airport = code => airports.find(x => x.code === code);
+const cityOf = code => { const a = airport(code); return a ? a.city || a.name : code; };
 const origin = picker($("#origin"), "From"), destination = picker($("#destination"), "To", () => origin.get()), home = picker($("#home"), "Home airports");
 
 // --- the form ------------------------------------------------------------------------------------------------------
@@ -269,10 +270,11 @@ function drawPlaces(d) {
     results.scrollIntoView({ behavior: "smooth", block: "start" });
   };
   const all = q.region === "DIRECT";
+  const where = p => { const c = p.country || airport(p.airport)?.country; return c && c !== (p.name || cityOf(p.airport)) ? c : ""; };
   results.replaceChildren(...heading(d, `From ${q.origin.join(", ")}, ${span(q.depart, q.return)}`),
     h("p", { class: "muted" }, `${d.places.length} of ${d.checked} ${all ? "places with direct flights have them" : "places have flights"} on exactly these dates${d.places.length ? `. Cheapest first, total price${people(q)}` : ""}.`),
     ...d.places.map(p => h("div", { class: "row" },
-      h("div", {}, h("b", {}, p.name || cityOf(p.airport)), p.country && p.country !== p.name ? `, ${p.country}` : "",
+      h("div", {}, h("b", {}, p.name || cityOf(p.airport)), where(p) ? `, ${where(p)}` : "",
         h("div", { class: "muted" }, [`${p.from} → ${p.airport}`, p.airline, stopsText(p.stops), duration(p.minutes)].filter(Boolean).join(" · "))),
       h("div", { class: "price" }, h("b", {}, money(p.price, p.currency)),
         h("button", { type: "button", onclick: () => searchFor(q, { origin: [p.from], destination: [p.airport] }) }, "See flights")))),

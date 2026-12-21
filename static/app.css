@@ -66,6 +66,7 @@ th,td { text-align:left; padding:7px 10px 7px 0; border-top:1px solid var(--line
 dialog { width:min(480px,calc(100vw - 24px)); background:var(--surface); color:var(--text); border:1px solid var(--line); border-radius:12px; padding:18px; overflow:visible; }
 dialog::backdrop { background:rgb(0 0 0 / .5); } dialog .grid { margin-top:12px; }
 @media (max-width:560px) {
+  h1 { font-size:21px; white-space:nowrap; } #open-settings { font-size:14px; padding:8px 10px; }
   .route, .route.wide { grid-template-columns:1fr; } #swap { margin:0; justify-self:center; min-height:40px; padding:6px 18px; }
   .grid { grid-template-columns:1fr 1fr; } .tabs button { font-size:14px; padding:10px 0; letter-spacing:-.02em; white-space:nowrap; }
 }
