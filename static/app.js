@@ -235,6 +235,7 @@ function drawDates(d) {
   const y = h("div", { class: "yaxis", "aria-hidden": "true" }, ticks.map(v => { const t = h("span", {}, money(v, low.currency)); t.style.bottom = `${v / max * 100}%`; return t; }));
   const every = days.length > 10 ? 7 : days.length > 5 ? 2 : 1;
   const x = h("div", { class: "xaxis", "aria-hidden": "true" }, days.map((s, i) => h("span", {}, i % every || (i && days.length - i < 3 && every === 7) ? "" : dayText(s, { day: "numeric", month: "short" }))));
+  plot.style.minWidth = x.style.minWidth = `${days.length * 14 - 2}px`;   // 12px bars, 2px gaps
   tell(chosen);
   results.replaceChildren(...heading(d, `${route(q)}${q.nights ? `, ${q.nights} ${q.nights === 1 ? "night" : "nights"}` : ", one way"}`),
     h("p", { class: "muted" }, `Lowest price by departure day, total${people(q)}. Tap a day to choose it.`), readout,
