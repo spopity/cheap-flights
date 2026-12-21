@@ -5,7 +5,7 @@ A small web page for finding cheap flights, for the home network. It uses [fli](
 
 - **Flights**: one way or return between one or more airports on fixed dates.
 - **Cheapest day**: the lowest price for each departure day in a period of up to 62 days.
-- **Anywhere**: cheap destinations from up to 3 airports. Google often refuses these requests.
+- **Anywhere**: the cheapest of up to about 90 cities (`cheapflights/places.py`) on exactly these dates, or of your own list.
 
 Home airports and other defaults are set with the button at the top right; every search can use different ones. Searches
 can be saved by name. Both are stored on the server, so all devices share them.
@@ -30,7 +30,8 @@ Tests (offline): `.venv/bin/python -m unittest discover`.
   is a newer `flights` version in `requirements.txt`, then `./install.sh`.
 - "Google didn't give any results to read" means blocked or changed, not that there are no flights.
 - To avoid being blocked, one search runs at a time and answers are kept for 30 minutes ("Check again" skips that).
-  "Cheapest day" costs one request per day in the period, a return search up to 6 (11 with "Check more outbound flights").
+  "Cheapest day" costs one request per day in the period, "Anywhere" one per city, a return
+  search up to 6 (11 with "Check more outbound flights").
 - Prices exclude bags. Multi-city searches and bag filters aren't possible with fli at the moment.
 - `static/airports.json` comes from [OurAirports](https://ourairports.com/data/) (public domain); rebuild it with
   `tools/build_airports.py`.

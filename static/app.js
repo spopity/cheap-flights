@@ -103,6 +103,7 @@ function picker(host, label) {
   input.addEventListener("blur", () => { commit(); close(); });
   return { get: () => { commit(); return [...value]; }, set: v => { value = [...(v || [])]; input.value = ""; close(); chips(); } };
 }
+const cityOf = code => { const a = airports.find(x => x.code === code); return a ? a.city || a.name : code; };
 const origin = picker($("#origin"), "From"), destination = picker($("#destination"), "To"), home = picker($("#home"), "Home airports");
 
 // --- the form ------------------------------------------------------------------------------------------------------
@@ -117,6 +118,7 @@ function layout() {
     e.hidden = (e.dataset.for && !e.dataset.for.split(" ").includes(mode)) || ("round" in e.dataset && !round);
   });
   $(".route").classList.toggle("wide", mode === "explore");
+  $("#destination").hidden = mode === "explore" && F.region.value !== "OWN";
   const n = Object.entries(EXTRAS).filter(([k, v]) => F[k].value.trim() !== v && !F[k].closest("[hidden]")).length;
   $("#active").textContent = n ? `(${n} ${n === 1 ? "filter" : "filters"} on)` : "";
 }
@@ -249,14 +251,24 @@ function drawDates(d) {
 }
 
 function drawPlaces(d) {
-  const q = d.query;
-  results.replaceChildren(...heading(d, `From ${q.origin.join(", ")}, ${span(q.depart, q.nights ? ahead(q.nights, local(q.depart)) : null)}`),
-    d.places.length ? h("p", { class: "muted" }, `${d.places.length} places, cheapest first, total price${people(q)}`) : "",
+  const q = d.query, codes = c => c.map(cityOf).join(", ");
+  const around = p => {   // look two weeks either side for a day that does have flights
+    const first = ahead(-14, local(q.depart)), today = iso(new Date());
+    const nights = q.return ? Math.round((local(q.return) - local(q.depart)) / 864e5) : 7;
+    fill({ ...q, mode: "dates", destination: p.airports, from_date: first < today ? today : first, to_date: ahead(14, local(q.depart)), nights: Math.min(60, Math.max(1, nights)) });
+    search();
+    results.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  results.replaceChildren(...heading(d, `From ${q.origin.join(", ")}, ${span(q.depart, q.return)}`),
+    h("p", { class: "muted" }, `${d.places.length} of ${d.checked} places have flights on exactly these dates${d.places.length ? `. Cheapest first, total price${people(q)}` : ""}.`),
     ...d.places.map(p => h("div", { class: "row" },
-      h("div", {}, h("b", {}, p.name), p.country && p.country !== p.name ? `, ${p.country}` : "",
+      h("div", {}, h("b", {}, p.name || cityOf(p.airport)), p.country && p.country !== p.name ? `, ${p.country}` : "",
         h("div", { class: "muted" }, [`${p.from} → ${p.airport}`, p.airline, stopsText(p.stops), duration(p.minutes)].filter(Boolean).join(" · "))),
       h("div", { class: "price" }, h("b", {}, money(p.price, p.currency)),
-        h("button", { type: "button", onclick: () => searchFor(q, { origin: [p.from], destination: [p.airport], depart: p.date, return: p.return }) }, "See flights")))));
+        h("button", { type: "button", onclick: () => searchFor(q, { origin: [p.from], destination: [p.airport] }) }, "See flights")))),
+    d.missing.length ? h("details", { open: d.places.length < 5 }, h("summary", {}, `${d.missing.length} places without flights on these dates`),
+      h("p", { class: "muted" }, "Tap one to find its cheapest day within two weeks of your date."),
+      h("div", { class: "missing" }, d.missing.map(p => h("button", { type: "button", onclick: () => around(p) }, p.name || codes(p.airports))))) : "");
 }
 
 // --- settings and saved searches -----------------------------------------------------------------------------------

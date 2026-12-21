@@ -24,36 +24,36 @@
   <div class="route">
     <div id="origin"></div>
     <button type="button" id="swap" data-for="flights dates" aria-label="Swap From and To" title="Swap">⇄</button>
-    <div id="destination" data-for="flights dates"></div>
-    <label data-for="explore">To
+        <label data-for="explore">Where to
       <select name="region">
         <option value="ANYWHERE">Anywhere</option><option value="EUROPE">Europe</option>
         <option value="SOUTHERN_EUROPE">Southern Europe</option><option value="ASIA">Asia</option>
         <option value="AFRICA">Africa</option><option value="NORTH_AMERICA">North America</option>
-        <option value="SOUTH_AMERICA">South America</option><option value="OCEANIA">Oceania</option>
+        <option value="SOUTH_AMERICA">South America</option><option value="OCEANIA">Oceania</option><option value="OWN">My own list</option>
       </select></label>
+    <div id="destination"></div>
   </div>
 
   <div class="grid">
     <label>Trip<select name="round_trip"><option value="1">Return</option><option value="">One way</option></select></label>
     <label data-for="flights explore">Leave on<input type="date" name="depart"></label>
-    <label data-for="flights" data-round>Come back on<input type="date" name="return"></label>
+    <label data-for="flights explore" data-round>Come back on<input type="date" name="return"></label>
     <label data-for="dates">Leave between<input type="date" name="from_date"></label>
     <label data-for="dates">and<input type="date" name="to_date"></label>
-    <label data-for="dates explore" data-round>Nights away<input type="number" name="nights" min="1" max="60" inputmode="numeric"></label>
+    <label data-for="dates" data-round>Nights away<input type="number" name="nights" min="1" max="60" inputmode="numeric"></label>
   </div>
 
   <details id="more-options">
     <summary>More options <span id="active" class="muted"></span></summary>
     <div class="grid">
       <label>Adults<input type="number" name="adults" min="1" max="9" inputmode="numeric"></label>
-      <label data-for="flights dates">Children (2–11)<input type="number" name="children" min="0" max="8" inputmode="numeric"></label>
+      <label>Children (2–11)<input type="number" name="children" min="0" max="8" inputmode="numeric"></label>
       <label>Stops<select name="stops"><option value="ANY">Any</option><option value="NON_STOP">Direct only</option>
         <option value="ONE_STOP">At most 1</option><option value="TWO_PLUS_STOPS">At most 2</option></select></label>
       <label>Cabin<select name="cabin"><option value="ECONOMY">Economy</option><option value="PREMIUM_ECONOMY">Premium economy</option>
         <option value="BUSINESS">Business</option><option value="FIRST">First</option></select></label>
-      <label data-for="flights dates">Leave after<select name="leave_after"></select></label>
-      <label data-for="flights dates">Leave before<select name="leave_before"></select></label>
+      <label>Leave after<select name="leave_after"></select></label>
+      <label>Leave before<select name="leave_before"></select></label>
       <label>Highest price<input type="number" name="max_price" min="1" inputmode="numeric" placeholder="no limit"></label>
       <label>Longest flight, hours<input type="number" name="max_hours" min="1" max="72" inputmode="numeric" placeholder="no limit"></label>
       <label>Only these airlines<input name="airlines" placeholder="codes, e.g. FR, W6" autocomplete="off" autocapitalize="characters"></label>

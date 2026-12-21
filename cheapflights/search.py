@@ -2,34 +2,35 @@
 import re
 import threading
 import time
-from datetime import date, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 
-from fli.core.airports import Airport
 from fli.core.builders import build_date_search_segments, build_flight_segments, build_time_restrictions
 from fli.core.links import google_flights_url
 from fli.core.parsers import (ParseError, parse_airlines, parse_cabin_class, parse_currency, parse_max_stops,
                               resolve_airports)
-from fli.models import DateSearchFilters, FlightSearchFilters, PassengerInfo, PriceLimit, TripType, display_name
-from fli.models.google_flights.explore import ExploreRegion, ExploreSearchFilters
+from fli.models import DateSearchFilters, FlightSearchFilters, PassengerInfo, PriceLimit, display_name
 from fli.search import SearchDates, SearchFlights
 from fli.search._concurrency import configure_concurrency
 from fli.search.exceptions import (SearchClientError, SearchConnectionError, SearchHTTPError, SearchParseError,
                                    SearchRejectedError, SearchTimeoutError)
-from fli.search.explore import SearchExplore
 from pydantic import ValidationError
+
+from .places import REGIONS
 
 MODES = ("flights", "dates", "explore")
 CABINS = ("ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST")
 STOPS = ("ANY", "NON_STOP", "ONE_STOP", "TWO_PLUS_STOPS")
-REGIONS = tuple(r.name for r in ExploreRegion)
 MAX_DATES = 62          # every date costs one page from Google
 MAX_AIRPORTS = 6
-MAX_EXPLORE_ORIGINS = 3
+MAX_PLACES = 40         # in an own list for "Anywhere"
+GIVE_UP = 6             # failed requests, with none that worked
+WORKERS = 4             # gentler than the library's 10, so Google is less likely to block the home address
 CACHE_SECONDS = 1800
 CACHE_SIZE = 200
 WAIT_SECONDS = 60       # for a search started by someone else
 
-configure_concurrency(4)   # gentler than the library's 10, so Google is less likely to block the home address
+configure_concurrency(WORKERS)
 
 
 class Bad(Exception):
@@ -111,7 +112,7 @@ def normalize(p):
         raise Bad("Unknown kind of search")
     out = {
         "mode": mode,
-        "origin": codes(p.get("origin"), "From", MAX_EXPLORE_ORIGINS if mode == "explore" else MAX_AIRPORTS),
+        "origin": codes(p.get("origin"), "From"),
         "round_trip": bool(p.get("round_trip")),
         "adults": whole(p, "adults", "Adults", 1, 9, 1),
         "children": whole(p, "children", "Children", 0, 8, 0),
@@ -126,16 +127,15 @@ def normalize(p):
     if out["adults"] + out["children"] > 9:
         raise Bad("At most 9 travellers")
     if mode == "explore":
-        out["children"] = 0     # Explore only prices adults
-        out["region"] = choice(p, "region", REGIONS, "ANYWHERE")
-    else:
-        out["destination"] = codes(p.get("destination"), "To")
+        out["region"] = choice(p, "region", (*REGIONS, "OWN"), "ANYWHERE")
+    if mode != "explore" or out["region"] == "OWN":
+        out["destination"] = codes(p.get("destination"), "To", MAX_PLACES if mode == "explore" else MAX_AIRPORTS)
         if set(out["origin"]) & set(out["destination"]):
             raise Bad("From and To can't share an airport")
-        lo, hi = whole(p, "leave_after", "Leave after", 0, 23, 0), whole(p, "leave_before", "Leave before", 1, 24, 24)
-        if lo >= hi:
-            raise Bad("'Leave after' must be earlier than 'Leave before'")
-        out.update(leave_after=lo, leave_before=hi)
+    lo, hi = whole(p, "leave_after", "Leave after", 0, 23, 0), whole(p, "leave_before", "Leave before", 1, 24, 24)
+    if lo >= hi:
+        raise Bad("'Leave after' must be earlier than 'Leave before'")
+    out.update(leave_after=lo, leave_before=hi)
     if mode == "dates":
         a, b = day(p, "from_date", "First date"), day(p, "to_date", "Last date")
         if b < a:
@@ -146,14 +146,15 @@ def normalize(p):
     else:
         out["depart"] = day(p, "depart", "Departure date").isoformat()
     if out["round_trip"]:
-        if mode == "flights":
+        if mode != "dates":
             back = day(p, "return", "Return date")
             if back.isoformat() < out["depart"]:
                 raise Bad("The return date is before the departure date")
             out["return"] = back.isoformat()
-            out["more"] = bool(p.get("more"))
+            if mode == "flights":
+                out["more"] = bool(p.get("more"))
         else:
-            out["nights"] = whole(p, "nights", "Nights", 1, 23 if mode == "explore" else 60, 7)
+            out["nights"] = whole(p, "nights", "Nights", 1, 60, 7)
     return out
 
 
@@ -244,36 +245,50 @@ def dates(q):
 
 
 def explore(q):
-    best, failed, error = {}, [], None
-    nights = q.get("nights")
-    for code in q["origin"]:
-        filters = ExploreSearchFilters(
-            trip_type=TripType.ROUND_TRIP if q["round_trip"] else TripType.ONE_WAY, origin=getattr(Airport, code),
-            destination=ExploreRegion[q["region"]], departure_date=q["depart"],
-            trip_length_window=[4, 23, nights, nights] if nights else None, **common(q))
+    """One request per city, for the lowest price on exactly these dates. (Google's own Explore often refuses to answer,
+    and lists only famous cities, without prices, for a small airport.)"""
+    here = set(q["origin"])
+    if q["region"] == "OWN":
+        places = [("", "", [c]) for c in q["destination"]]
+    else:
+        places = [p for p in REGIONS[q["region"]] if not here & set(p[2])]
+    state = {"ok": 0, "errors": []}
+
+    def look(place):
+        name, country, airports = place
+        if not state["ok"] and len(state["errors"]) >= GIVE_UP:
+            return place, None, True        # Google isn't answering at all; don't ask 80 more times
+        segments, trip = build_flight_segments(resolve_airports(",".join(q["origin"])), resolve_airports(",".join(airports)),
+                                               q["depart"], q.get("return"), window(q))
+        filters = FlightSearchFilters(trip_type=trip, flight_segments=segments, **common(q))
         try:
-            result = SearchExplore().search(filters, currency=q["currency"])
+            # The first page has the total price of a return trip; search() would load one more page per outbound flight.
+            found = SearchFlights()._fetch_flights(filters, currency=q["currency"], language=None, country=None,
+                                                   capture_session=False) or []
         except SearchClientError as e:
-            failed.append(code)
-            error = e
-            continue
-        for d in result.destinations:
-            if d.price is None or not d.destination_airport:
-                continue
-            if d.mid in best and best[d.mid]["price"] <= d.price:
-                continue
-            depart = d.departure_date or q["depart"]
-            back = (date.fromisoformat(depart) + timedelta(days=nights)).isoformat() if nights else None
-            best[d.mid] = {"name": d.name, "country": d.country or "", "airport": d.destination_airport, "from": code,
-                           "price": d.price, "currency": d.currency or q["currency"],
-                           "airline": d.airline_name or d.airline or "", "stops": d.stops,
-                           "minutes": d.duration_minutes, "date": depart, "return": back,
-                           "link": link(q, [code], [d.destination_airport], depart, back)}
-    if len(failed) == len(q["origin"]):
-        raise error
-    rows = sorted(best.values(), key=lambda r: r["price"])
-    note = f"Google refused the request for {', '.join(failed)}; search again to retry." if failed else ""
-    return {"places": rows, "partial": bool(failed), "note": note or ("" if rows else "No priced destinations found.")}
+            state["errors"].append(e)
+            return place, None, True
+        state["ok"] += 1
+        return place, min((f for f in found if f.price is not None), key=lambda f: f.price, default=None), False
+
+    with ThreadPoolExecutor(WORKERS) as pool:
+        answers = list(pool.map(look, places))
+    if not state["ok"] and state["errors"]:
+        raise state["errors"][0]
+    rows, missing, failed = [], [], 0
+    for (name, country, airports), f, error in answers:
+        if f:
+            x = part(f)
+            rows.append({"name": name, "country": country, "airport": x["to"], "from": x["from"], "price": f.price,
+                         "currency": f.currency or q["currency"], "airline": ", ".join(x["airlines"]), "stops": x["stops"],
+                         "minutes": x["minutes"]})
+        elif error:
+            failed += 1
+        else:
+            missing.append({"name": name, "airports": airports})
+    rows.sort(key=lambda r: r["price"])
+    note = f"{failed} of {len(places)} places didn't load; search again to retry." if failed else ""
+    return {"places": rows, "missing": missing, "checked": len(places), "partial": bool(failed), "note": note}
 
 
 # --- running --------------------------------------------------------------------------------------------------------
@@ -282,13 +297,10 @@ RUN = {"flights": flights, "dates": dates, "explore": explore}
 _cache, _cache_lock, _one = {}, threading.Lock(), threading.Lock()
 
 
-def explain(e, mode):
+def explain(e):
     """A library error as something to show on the page."""
     if isinstance(e, (SearchTimeoutError, SearchConnectionError)):
         return Upstream("offline", "Couldn't reach Google Flights. Check the internet connection and try again.")
-    if mode == "explore":
-        return Upstream("blocked", "Google refused this 'Anywhere' search. It does that often, sometimes for a while. Try "
-                                   "again later; Flights and Cheapest day work differently and are usually not affected.")
     if isinstance(e, (SearchParseError, SearchRejectedError, SearchHTTPError)):
         return Upstream("blocked", "Google didn't give any results to read: it is limiting or blocking us, or it changed "
                                    "its page. This does not mean there are no flights. Wait a while and try again.")
@@ -322,7 +334,7 @@ def run(p, fresh=False):
         except ValidationError as e:
             raise Bad("; ".join(x["msg"].removeprefix("Value error, ") for x in e.errors())) from None
         except SearchClientError as e:
-            raise explain(e, q["mode"]) from e
+            raise explain(e) from e
     finally:
         _one.release()
     out = {"query": q, "at": time.time(), **result}

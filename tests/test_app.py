@@ -52,7 +52,7 @@ class Normalize(unittest.TestCase):
         self.bad("Only these airlines", airlines="??")
         self.bad("earlier than", leave_after=12, leave_before=8)
         self.bad("At most 62 days", mode="dates", from_date="2027-01-01", to_date="2027-06-01")
-        self.bad("between 1 and 23", mode="explore", round_trip=True, nights=30)
+        self.bad("at least one airport", mode="explore", region="OWN", destination="")
         self.bad("currency", currency="E1")
 
 
@@ -100,21 +100,34 @@ class Run(unittest.TestCase):
         self.assertEqual((s.call_args.args[0].duration, r["dates"][0]["return"]), (7, R))
         self.assertIn("1 of 3 days", r["note"])
 
-    def test_explore_merges_origins_and_keeps_partial_out_of_cache(self):
-        def place(mid, price):
-            return NS(mid=mid, name=mid, country="X", destination_airport="STN", price=price, currency="EUR", airline="FR",
-                      airline_name="Ryanair", stops=0, duration_minutes=120, departure_date=D)
-        q = query(mode="explore", origin=["BTS", "VIE"], round_trip=True, nights=7)
-        with mock.patch.object(search.SearchExplore, "search",
-                               side_effect=[NS(destinations=[place("a", 50), place("b", 20)]), NS(destinations=[place("a", 30)])]):
+    def test_anywhere(self):
+        def fetch(_, filters, **kw):
+            to = filters.flight_segments[0].arrival_airport[0][0]
+            if to is Airport.DUB:
+                raise SearchParseError("x")
+            return {Airport.STN: [flight(70), flight(50)], Airport.FCO: [flight(20, b=Airport.FCO)]}.get(to)
+        q = query(mode="explore", region="EUROPE", origin=["BTS", "VIE"], round_trip=True, **{"return": R})
+        with mock.patch.object(search.SearchFlights, "_fetch_flights", autospec=True, side_effect=fetch):
             r = search.run(q)
-        self.assertEqual([(x["name"], x["from"], x["price"], x["return"]) for x in r["places"]], [("b", "BTS", 20, R), ("a", "VIE", 30, R)])
-        no = SearchRejectedError(13, retryable=True)
-        with mock.patch.object(search.SearchExplore, "search", side_effect=[no, NS(destinations=[place("a", 30)])]):
-            r = search.run(q, fresh=True)
-        self.assertIn("BTS", r["note"])
-        with mock.patch.object(search.SearchExplore, "search", side_effect=no), self.assertRaisesRegex(search.Upstream, "Anywhere"):
-            search.run(q, fresh=True)
+            own = search.run({**q, "region": "OWN", "destination": "STN MLA"})
+        self.assertEqual([(x["name"], x["price"], x["airport"]) for x in r["places"]], [("Rome", 20, "FCO"), ("London", 50, "STN")])
+        self.assertNotIn("Vienna", [x["name"] for x in r["missing"]])
+        self.assertEqual(len(r["places"]) + len(r["missing"]) + 1, r["checked"])
+        self.assertIn("1 of", r["note"])
+        self.assertEqual((own["places"][0]["airport"], own["missing"]), ("STN", [{"name": "", "airports": ["MLA"]}]))
+        self.assertEqual(len(search._cache), 1)     # the incomplete one isn't kept
+
+    def test_anywhere_gives_up_when_blocked(self):
+        with mock.patch.object(search.SearchFlights, "_fetch_flights", side_effect=SearchParseError("x")) as f, \
+                self.assertRaises(search.Upstream):
+            search.run(query(mode="explore"))
+        self.assertLess(f.call_count, 12)
+
+    def test_places(self):
+        for region, places in search.REGIONS.items():
+            self.assertLessEqual(len(places), 95, region)
+            for name, _, airports in places:
+                self.assertEqual(search.codes(airports, name), airports)
 
 
 class Web(unittest.TestCase):
