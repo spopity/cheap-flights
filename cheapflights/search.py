@@ -16,7 +16,7 @@ from fli.search.exceptions import (SearchClientError, SearchConnectionError, Sea
                                    SearchRejectedError, SearchTimeoutError)
 from pydantic import ValidationError
 
-from .places import REGIONS
+from .places import CITIES, REGIONS
 
 MODES = ("flights", "dates", "explore")
 CABINS = ("ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST")
@@ -127,7 +127,9 @@ def normalize(p):
     if out["adults"] + out["children"] > 9:
         raise Bad("At most 9 travellers")
     if mode == "explore":
-        out["region"] = choice(p, "region", (*REGIONS, "OWN"), "ANYWHERE")
+        out["region"] = choice(p, "region", ("DIRECT", *REGIONS, "OWN"), "DIRECT")
+        if out["region"] == "DIRECT":
+            out["stops"] = "NON_STOP"
     if mode != "explore" or out["region"] == "OWN":
         out["destination"] = codes(p.get("destination"), "To", MAX_PLACES if mode == "explore" else MAX_AIRPORTS)
         if set(out["origin"]) & set(out["destination"]):
@@ -244,11 +246,26 @@ def dates(q):
     return {"dates": rows, "note": note}
 
 
-def explore(q):
-    """One request per city, for the lowest price on exactly these dates. (Google's own Explore often refuses to answer,
-    and lists only famous cities, without prices, for a small airport.)"""
+def direct(origins, destinations, day):
+    """All direct one-way flights on a day; at most 10 destinations. One request."""
+    segments, trip = build_flight_segments(resolve_airports(",".join(origins)), resolve_airports(",".join(destinations)), day)
+    return one_page(FlightSearchFilters(trip_type=trip, flight_segments=segments, stops=parse_max_stops("NON_STOP"),
+                                        passenger_info=PassengerInfo(adults=1)), "EUR")
+
+
+def one_page(filters, cur):
+    """Outbound flights with the total price of the trip; search() would load one more page per outbound flight."""
+    return SearchFlights()._fetch_flights(filters, currency=cur, language=None, country=None, capture_session=False) or []
+
+
+def explore(q, known, learning):
+    """The lowest price per place on exactly these dates. (Google's own Explore often refuses to answer, and lists only
+    famous cities, without prices, for a small airport.)"""
     here = set(q["origin"])
-    if q["region"] == "OWN":
+    if q["region"] == "DIRECT":
+        served = sorted(set(known) - here)
+        places = [("", "", served[i::-(-len(served) // 10)]) for i in range(-(-len(served) // 10))]
+    elif q["region"] == "OWN":
         places = [("", "", [c]) for c in q["destination"]]
     else:
         places = [p for p in REGIONS[q["region"]] if not here & set(p[2])]
@@ -257,43 +274,62 @@ def explore(q):
     def look(place):
         name, country, airports = place
         if not state["ok"] and len(state["errors"]) >= GIVE_UP:
-            return place, None, True        # Google isn't answering at all; don't ask 80 more times
+            return place, [], True        # Google isn't answering at all; don't ask 80 more times
         segments, trip = build_flight_segments(resolve_airports(",".join(q["origin"])), resolve_airports(",".join(airports)),
                                                q["depart"], q.get("return"), window(q))
         filters = FlightSearchFilters(trip_type=trip, flight_segments=segments, **common(q))
         try:
-            # The first page has the total price of a return trip; search() would load one more page per outbound flight.
-            found = SearchFlights()._fetch_flights(filters, currency=q["currency"], language=None, country=None,
-                                                   capture_session=False) or []
+            found = one_page(filters, q["currency"])
         except SearchClientError as e:
             state["errors"].append(e)
-            return place, None, True
+            return place, [], True
         state["ok"] += 1
-        return place, min((f for f in found if f.price is not None), key=lambda f: f.price, default=None), False
+        return place, sorted((f for f in found if f.price is not None), key=lambda f: f.price), False
 
     with ThreadPoolExecutor(WORKERS) as pool:
         answers = list(pool.map(look, places))
     if not state["ok"] and state["errors"]:
         raise state["errors"][0]
     rows, missing, failed = [], [], 0
-    for (name, country, airports), f, error in answers:
-        if f:
-            x = part(f)
-            rows.append({"name": name, "country": country, "airport": x["to"], "from": x["from"], "price": f.price,
-                         "currency": f.currency or q["currency"], "airline": ", ".join(x["airlines"]), "stops": x["stops"],
-                         "minutes": x["minutes"]})
-        elif error:
-            failed += 1
-        else:
-            missing.append({"name": name, "airports": airports})
+    def row(name, country, f):
+        x = part(f)
+        return {"name": name, "country": country, "airport": x["to"], "from": x["from"], "price": f.price,
+                "currency": f.currency or q["currency"], "airline": ", ".join(x["airlines"]), "stops": x["stops"],
+                "minutes": x["minutes"]}
+
+    if q["region"] == "DIRECT":     # requests are groups of airports here; put them back together by city
+        cheapest, elsewhere = {}, {}
+        for _, found, error in answers:
+            for f in found:
+                city = CITIES.get(iata(f.legs[-1].arrival_airport), (iata(f.legs[-1].arrival_airport), ""))
+                if city not in cheapest or f.price < cheapest[city].price:
+                    cheapest[city] = f
+        for (_, _, airports), _, error in answers:
+            failed += len(airports) if error else 0
+            for code in () if error else airports:
+                elsewhere.setdefault(CITIES.get(code, (code, "")), []).append(code)
+        name = lambda city: city[0] if city[1] else ""  # noqa: E731  (the page knows the names of other airports)
+        rows = [row(name(k), k[1], f) for k, f in cheapest.items()]
+        missing = [{"name": name(k), "airports": v[:MAX_AIRPORTS]} for k, v in sorted(elsewhere.items()) if k not in cheapest]
+    else:
+        for (name, country, airports), found, error in answers:
+            if found:
+                rows.append(row(name, country, found[0]))
+            elif error:
+                failed += 1
+            else:
+                missing.append({"name": name, "airports": airports})
     rows.sort(key=lambda r: r["price"])
-    note = f"{failed} of {len(places)} places didn't load; search again to retry." if failed else ""
-    return {"places": rows, "missing": missing, "checked": len(places), "partial": bool(failed), "note": note}
+    total = len(rows) + len(missing) + (failed if q["region"] != "DIRECT" else 0)
+    note = f"{failed} places didn't load; search again to retry." if failed else ""
+    if q["region"] == "DIRECT" and learning:
+        note = (f"Still finding out which direct flights {', '.join(learning)} has (only done for home airports), so places "
+                "may be missing. " + note)
+    return {"places": rows, "missing": missing, "checked": total, "partial": bool(failed or learning), "note": note}
 
 
 # --- running --------------------------------------------------------------------------------------------------------
 
-RUN = {"flights": flights, "dates": dates, "explore": explore}
 _cache, _cache_lock, _one = {}, threading.Lock(), threading.Lock()
 
 
@@ -314,7 +350,7 @@ def cached(key):
         return hit if hit and time.time() - hit["at"] < CACHE_SECONDS else None
 
 
-def run(p, fresh=False):
+def run(p, fresh=False, known=None, learning=()):
     q = normalize(p)
     if (q.get("depart") or q["from_date"]) < date.today().isoformat():
         raise Bad("These dates have passed; choose new ones")
@@ -330,7 +366,8 @@ def run(p, fresh=False):
         if hit and hit["at"] >= asked:
             return {**hit, "cached": True}
         try:
-            result = RUN[q["mode"]](q)
+            result = (explore(q, known or {}, learning) if q["mode"] == "explore" else
+                      dates(q) if q["mode"] == "dates" else flights(q))
         except ValidationError as e:
             raise Bad("; ".join(x["msg"].removeprefix("Value error, ") for x in e.errors())) from None
         except SearchClientError as e:

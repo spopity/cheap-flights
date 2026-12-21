@@ -55,3 +55,5 @@ _far = ("Dubai", "Bangkok", "Bali", "Tokyo", "Istanbul", "Antalya", "Tel Aviv", 
         "Sharm el-Sheikh", "Zanzibar", "New York", "Miami", "Toronto", "Cancun", "Rio de Janeiro")
 REGIONS["ANYWHERE"] = REGIONS["EUROPE"] + [p for r in ("ASIA", "AFRICA", "NORTH_AMERICA", "SOUTH_AMERICA")
                                            for p in REGIONS[r] if p[0] in _far]
+
+CITIES = {code: (name, country) for r in REGIONS.values() for name, country, codes in r for code in codes}

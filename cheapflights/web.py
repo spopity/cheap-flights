@@ -5,7 +5,7 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-from . import search, storage
+from . import routes, search, storage
 
 log = logging.getLogger("cheapflights.web")
 STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static")
@@ -14,9 +14,11 @@ FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascrip
 MAX_BODY = 20000
 
 
-def make_server(host, port, db):
+def make_server(host, port, db, home_changed=lambda: None):
     def state(c):
-        return {"settings": storage.settings(c), "searches": storage.searches(c), "max_dates": search.MAX_DATES}
+        s = storage.settings(c)
+        return {"settings": s, "routes": routes.known(c, s["home"]), "learning": routes.unfinished(c, s["home"]),
+                "searches": storage.searches(c), "max_dates": search.MAX_DATES}
 
     class Handler(BaseHTTPRequestHandler):
         server_version, sys_version = "cheap-flights", ""
@@ -82,7 +84,10 @@ def make_server(host, port, db):
             except ValueError:
                 raise search.Bad("Bad request") from None
             if self.path == "/api/search":
-                return self.send(200, search.run(d, fresh=bool(d.get("fresh"))))
+                with storage.connect(db) as c:
+                    origins = search.codes(d.get("origin"), "From", optional=True)
+                    known, learning = routes.known(c, origins), routes.unfinished(c, origins)
+                return self.send(200, search.run(d, bool(d.get("fresh")), known, learning))
             action = {"/api/settings": storage.save_settings, "/api/saved/save": storage.save_search,
                       "/api/saved/delete": storage.delete_search}.get(self.path)
             if not action:
@@ -90,6 +95,8 @@ def make_server(host, port, db):
             with storage.connect(db) as c:
                 action(c, d)
                 data = state(c)
+            if action is storage.save_settings:
+                home_changed()
             self.send(200, data)
 
     class Server(ThreadingHTTPServer):

@@ -2,7 +2,7 @@ import argparse
 import logging
 import os
 
-from . import storage
+from . import routes, storage
 from .web import make_server
 
 a = argparse.ArgumentParser(prog="cheapflights")
@@ -13,5 +13,8 @@ a = a.parse_args()
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 db = os.path.join(a.data, "cheap-flights.db")
 storage.init(db)
+routes.init(db)
+learner = routes.Learner(db)
+learner.start()
 logging.info("listening on %s:%s", a.host, a.port)
-make_server(a.host, a.port, db).serve_forever()
+make_server(a.host, a.port, db, learner.wake.set).serve_forever()

@@ -26,10 +26,11 @@
     <button type="button" id="swap" data-for="flights dates" aria-label="Swap From and To" title="Swap">⇄</button>
         <label data-for="explore">Where to
       <select name="region">
-        <option value="ANYWHERE">Anywhere</option><option value="EUROPE">Europe</option>
+        <option value="DIRECT">Places with direct flights</option><option value="OWN">My own list</option>
+        <optgroup label="Popular cities, also with a change"><option value="ANYWHERE">Anywhere</option><option value="EUROPE">Europe</option>
         <option value="SOUTHERN_EUROPE">Southern Europe</option><option value="ASIA">Asia</option>
         <option value="AFRICA">Africa</option><option value="NORTH_AMERICA">North America</option>
-        <option value="SOUTH_AMERICA">South America</option><option value="OCEANIA">Oceania</option><option value="OWN">My own list</option>
+        <option value="SOUTH_AMERICA">South America</option><option value="OCEANIA">Oceania</option></optgroup>
       </select></label>
     <div id="destination"></div>
   </div>

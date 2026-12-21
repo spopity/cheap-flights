@@ -56,7 +56,8 @@ function find(text) {
   }
   return hits.sort((x, y) => y[0] - x[0] || x[1].code.localeCompare(y[1].code)).slice(0, 12).map(x => x[1]);
 }
-function picker(host, label) {
+function direct(code, from) { return (state?.routes[code] || []).filter(o => from.includes(o)); }
+function picker(host, label, from) {   // from: the airports to show direct flights for
   const id = host.id, input = h("input", {
     id: id + "-in", role: "combobox", "aria-expanded": "false", "aria-controls": id + "-list", "aria-autocomplete": "list",
     autocomplete: "off", spellcheck: "false", placeholder: "City or code",
@@ -80,12 +81,20 @@ function picker(host, label) {
     list.replaceChildren(...options.map((a, i) => h("li", {
       role: "option", id: `${id}-o${i}`, "aria-selected": String(i === at),
       onmousedown: e => { e.preventDefault(); add(a.code); },
-    }, `${a.city || a.name} (${a.code})`, h("span", {}, `${a.name}, ${a.country}`))));
+    }, `${a.city || a.name} (${a.code})`, h("span", {}, `${a.name}, ${a.country}`),
+      from && direct(a.code, from()).length ? h("span", { class: "direct" }, `direct from ${direct(a.code, from()).join(", ")}`) : "")));
     list.hidden = !options.length;
     input.setAttribute("aria-expanded", String(!list.hidden));
     if (options.length) { input.setAttribute("aria-activedescendant", `${id}-o${at}`); list.children[at].scrollIntoView({ block: "nearest" }); }
   }
-  input.addEventListener("input", () => { options = find(input.value); at = 0; draw(); });
+  const suggest = () => {   // an empty box offers every place with a direct flight
+    options = input.value.trim() ? find(input.value) : from ? airports.filter(a => direct(a.code, from()).length && !value.includes(a.code))
+      .sort((a, b) => (a.city || a.name).localeCompare(b.city || b.name)) : [];
+    if (from && input.value.trim()) options.sort((a, b) => !!direct(b.code, from()).length - !!direct(a.code, from()).length);
+    at = 0; draw(); list.scrollTop = 0;
+  };
+  input.addEventListener("input", suggest);
+  if (from) for (const type of ["focus", "click"]) input.addEventListener(type, () => { if (list.hidden) suggest(); });
   input.addEventListener("keydown", e => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       if (!options.length || list.hidden) return;
@@ -104,7 +113,7 @@ function picker(host, label) {
   return { get: () => { commit(); return [...value]; }, set: v => { value = [...(v || [])]; input.value = ""; close(); chips(); } };
 }
 const cityOf = code => { const a = airports.find(x => x.code === code); return a ? a.city || a.name : code; };
-const origin = picker($("#origin"), "From"), destination = picker($("#destination"), "To"), home = picker($("#home"), "Home airports");
+const origin = picker($("#origin"), "From"), destination = picker($("#destination"), "To", () => origin.get()), home = picker($("#home"), "Home airports");
 
 // --- the form ------------------------------------------------------------------------------------------------------
 for (let i = 0; i < 24; i++) F.leave_after.append(h("option", { value: i }, i ? `${pad(i)}:00` : "any time"));
@@ -125,7 +134,7 @@ function layout() {
 function fill(p) {
   mode = p.mode || "flights";
   origin.set(p.origin); destination.set(p.destination);
-  const base = { region: "ANYWHERE", depart: ahead(30), return: ahead(37), from_date: ahead(14), to_date: ahead(44), nights: 7, ...EXTRAS,
+  const base = { region: "DIRECT", depart: ahead(30), return: ahead(37), from_date: ahead(14), to_date: ahead(44), nights: 7, ...EXTRAS,
     adults: state.settings.adults, children: state.settings.children, cabin: state.settings.cabin, currency: state.settings.currency };
   for (const k of Object.keys(base)) F[k].value = [].concat(p[k] ?? base[k]).join(", ");
   F.round_trip.value = p.round_trip === false ? "" : "1";
@@ -259,14 +268,15 @@ function drawPlaces(d) {
     search();
     results.scrollIntoView({ behavior: "smooth", block: "start" });
   };
+  const all = q.region === "DIRECT";
   results.replaceChildren(...heading(d, `From ${q.origin.join(", ")}, ${span(q.depart, q.return)}`),
-    h("p", { class: "muted" }, `${d.places.length} of ${d.checked} places have flights on exactly these dates${d.places.length ? `. Cheapest first, total price${people(q)}` : ""}.`),
+    h("p", { class: "muted" }, `${d.places.length} of ${d.checked} ${all ? "places with direct flights have them" : "places have flights"} on exactly these dates${d.places.length ? `. Cheapest first, total price${people(q)}` : ""}.`),
     ...d.places.map(p => h("div", { class: "row" },
       h("div", {}, h("b", {}, p.name || cityOf(p.airport)), p.country && p.country !== p.name ? `, ${p.country}` : "",
         h("div", { class: "muted" }, [`${p.from} → ${p.airport}`, p.airline, stopsText(p.stops), duration(p.minutes)].filter(Boolean).join(" · "))),
       h("div", { class: "price" }, h("b", {}, money(p.price, p.currency)),
         h("button", { type: "button", onclick: () => searchFor(q, { origin: [p.from], destination: [p.airport] }) }, "See flights")))),
-    d.missing.length ? h("details", { open: d.places.length < 5 }, h("summary", {}, `${d.missing.length} places without flights on these dates`),
+    d.missing.length ? h("details", { open: d.places.length < 5 }, h("summary", {}, all ? `${d.missing.length} places with direct flights on other days` : `${d.missing.length} places without flights on these dates`),
       h("p", { class: "muted" }, "Tap one to find its cheapest day within two weeks of your date."),
       h("div", { class: "missing" }, d.missing.map(p => h("button", { type: "button", onclick: () => around(p) }, p.name || codes(p.airports))))) : "");
 }

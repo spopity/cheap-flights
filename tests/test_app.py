@@ -13,7 +13,7 @@ from unittest import mock
 from fli.models import Airline, Airport, FlightLeg, FlightResult, TripType
 from fli.search.exceptions import SearchParseError, SearchRejectedError, SearchTimeoutError
 
-from cheapflights import search, storage
+from cheapflights import routes, search, storage
 from cheapflights.web import make_server
 
 D = (date.today() + timedelta(days=40)).isoformat()
@@ -113,14 +113,14 @@ class Run(unittest.TestCase):
         self.assertEqual([(x["name"], x["price"], x["airport"]) for x in r["places"]], [("Rome", 20, "FCO"), ("London", 50, "STN")])
         self.assertNotIn("Vienna", [x["name"] for x in r["missing"]])
         self.assertEqual(len(r["places"]) + len(r["missing"]) + 1, r["checked"])
-        self.assertIn("1 of", r["note"])
+        self.assertIn("1 places", r["note"])
         self.assertEqual((own["places"][0]["airport"], own["missing"]), ("STN", [{"name": "", "airports": ["MLA"]}]))
         self.assertEqual(len(search._cache), 1)     # the incomplete one isn't kept
 
     def test_anywhere_gives_up_when_blocked(self):
         with mock.patch.object(search.SearchFlights, "_fetch_flights", side_effect=SearchParseError("x")) as f, \
                 self.assertRaises(search.Upstream):
-            search.run(query(mode="explore"))
+            search.run(query(mode="explore", region="ANYWHERE"))
         self.assertLess(f.call_count, 12)
 
     def test_places(self):
@@ -130,12 +130,53 @@ class Run(unittest.TestCase):
                 self.assertEqual(search.codes(airports, name), airports)
 
 
+class Routes(unittest.TestCase):
+    def setUp(self):
+        search._cache.clear()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = os.path.join(self.tmp.name, "t.db")
+        storage.init(self.db)
+        routes.init(self.db)
+
+    def test_scan_then_nothing_due_until_next_week_or_new_home(self):
+        self.assertTrue({"STN", "CIA", "SKP", "AYT", "DXB"} <= set(routes.candidates(["BTS"])[0]))
+        self.assertIn("BKK", routes.candidates(["BTS"])[1])
+        with mock.patch.object(search, "direct", side_effect=lambda o, d, day: [flight(9)] if "STN" in d else []) as f, \
+                storage.connect(self.db) as c:
+            self.assertEqual(routes.due(c), (4, ["BTS"]))
+            self.assertTrue(routes.scan(self.db, 4, ["BTS"], pause=0))
+            self.assertLessEqual(max(len(x.args[1]) for x in f.call_args_list), 10)
+            self.assertLess(f.call_count, 900)
+            self.assertEqual(routes.known(c, ["BTS", "VIE"]), {"STN": ["BTS"]})
+            self.assertEqual((routes.due(c), routes.unfinished(c, ["BTS"])), ((28, ["BTS"]), ["BTS"]))
+
+    def test_scan_stops_when_blocked(self):
+        with mock.patch.object(search, "direct", side_effect=SearchParseError("x")) as f, storage.connect(self.db) as c:
+            self.assertFalse(routes.scan(self.db, 4, ["BTS"], pause=0))
+            self.assertEqual((f.call_count, routes.due(c)), (5, (4, ["BTS"])))
+
+    def test_direct_search_asks_only_for_known_routes(self):
+        known = {c: ["BTS"] for c in "STN LTN CIA FCO SKP PRN AGA GYD KSC SAW AYT TIA".split()}
+        with mock.patch.object(search.SearchFlights, "_fetch_flights", autospec=True) as f:
+            f.side_effect = lambda _, q, **kw: [flight(50), flight(30, b=Airport.PRN)] if any(
+                a[0] is Airport.STN for a in q.flight_segments[0].arrival_airport) else []
+            r = search.run(query(mode="explore"), known=known)
+        self.assertEqual(f.call_count, 2)
+        self.assertEqual([(x["name"], x["airport"]) for x in r["places"]], [("", "PRN"), ("London", "STN")])
+        self.assertEqual(r["checked"], 10)      # 12 airports in 10 cities
+        self.assertIn({"name": "Rome", "airports": ["CIA", "FCO"]}, [{**m, "airports": sorted(m["airports"])} for m in r["missing"]])
+        self.assertEqual((r["note"], r["query"]["stops"]), ("", "NON_STOP"))
+        self.assertIn("VIE", search.run(query(mode="explore", origin="VIE"), learning=["VIE"])["note"])
+
+
 class Web(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         db = os.path.join(self.tmp.name, "t.db")
         storage.init(db)
+        routes.init(db)
         self.server = make_server("127.0.0.1", 0, db)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)

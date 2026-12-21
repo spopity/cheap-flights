@@ -18,7 +18,8 @@ with open(sys.argv[1], encoding="utf-8") as f:
             continue
         size = {"large_airport": 2, "medium_airport": 1}.get(kind, 0)
         if code not in best or size > best[code][4]:
-            best[code] = [code, r["name"], r["municipality"], countries.get(r["iso_country"], ""), size, r["keywords"][:120]]
+            best[code] = [code, r["name"], r["municipality"], countries.get(r["iso_country"], ""), size, r["keywords"][:120],
+                          round(float(r["latitude_deg"]), 2), round(float(r["longitude_deg"]), 2)]
 rows = sorted(best.values())
 out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static", "airports.json")
 with open(out, "w", encoding="utf-8") as f:
