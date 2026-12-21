@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>Cheap flights</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232a78d6'/%3E%3Cpath d='M28 6 3 15l8 3 2 9 4-6 6 4z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23ea580c'/%3E%3Cpath d='M28 6 3 15l8 3 2 9 4-6 6 4z' fill='%23fff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <main>
-<header><h1>Cheap flights</h1><button id="open-settings" type="button">Home: …</button></header>
+<header><h1><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M29 5 3 15l8 3 2 9 4-6 6 4z"/></svg>Cheap flights</h1><button id="open-settings" type="button">Home: …</button></header>
 
 <nav id="saved" aria-label="Saved searches" hidden></nav>
 
@@ -24,7 +24,7 @@
   <div class="route">
     <div id="origin"></div>
     <button type="button" id="swap" data-for="flights dates" aria-label="Swap From and To" title="Swap">⇄</button>
-        <label data-for="explore">Where to
+    <label data-for="explore">Where to
       <select name="region">
         <option value="DIRECT">Places with direct flights</option><option value="OWN">My own list</option>
         <optgroup label="Popular cities, also with a change"><option value="ANYWHERE">Anywhere</option><option value="EUROPE">Europe</option>
@@ -39,10 +39,14 @@
     <label>Trip<select name="round_trip"><option value="1">Return</option><option value="">One way</option></select></label>
     <label data-for="flights explore">Leave on<input type="date" name="depart"></label>
     <label data-for="flights explore" data-round>Come back on<input type="date" name="return"></label>
+    <label data-for="explore">Flexible dates<select name="flex"><option value="0">Exact dates</option><option value="1">± 1 day</option>
+      <option value="2">± 2 days</option><option value="3">± 3 days</option></select></label>
     <label data-for="dates">Leave between<input type="date" name="from_date"></label>
     <label data-for="dates">and<input type="date" name="to_date"></label>
     <label data-for="dates" data-round>Nights away<input type="number" name="nights" min="1" max="60" inputmode="numeric"></label>
   </div>
+
+  <p id="flexhint" class="muted" hidden>Flexible dates look at direct flights only and keep the number of nights the same.</p>
 
   <details id="more-options">
     <summary>More options <span id="active" class="muted"></span></summary>

@@ -6,7 +6,8 @@ A small web page for finding cheap flights, for the home network. It uses [fli](
 - **Flights**: one way or return between one or more airports on fixed dates.
 - **Cheapest day**: the lowest price for each departure day in a period of up to 62 days.
 - **Anywhere**: the cheapest places on exactly these dates: all with a direct flight, your own list, or about 90 popular
-  cities (`cheapflights/places.py`) that may need a change.
+  cities (`cheapflights/places.py`) that may need a change. With **flexible dates** it also looks up to 3 days either side,
+  keeping the number of nights: direct flights only, to the places known to have them (or your own list).
 
 Which places have direct flights is learned in the background for the home airports (`cheapflights/routes.py`): three
 sample weeks, 4, 16 and 28 weeks ahead, each checked again every 3 weeks. A new home airport
@@ -36,8 +37,7 @@ Tests (offline): `.venv/bin/python -m unittest discover`.
 - "Google didn't give any results to read" means blocked or changed, not that there are no flights.
 - To avoid being blocked, one search runs at a time and answers are kept for 30 minutes ("Check again" skips that).
   "Cheapest day" costs one request per day in the period, "Anywhere" one per city
-  (one per 10 airports for direct flights), a return
-  search up to 6 (11 with "Check more outbound flights").
+  (one per 10 airports for direct flights, times the days with flexible dates, at most 80), a return search up to 6 (11 with "Check more outbound flights").
 - Prices exclude bags. Multi-city searches and bag filters aren't possible with fli at the moment.
 - `static/airports.json` comes from [OurAirports](https://ourairports.com/data/) (public domain); rebuild it with
   `tools/build_airports.py`.

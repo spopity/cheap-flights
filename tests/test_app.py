@@ -192,6 +192,42 @@ class Routes(unittest.TestCase):
         self.assertIn("VIE", search.run(query(mode="explore", origin="VIE"), learning=["VIE"])["note"])
 
 
+    def test_flexible_dates(self):
+        known = {c: ["BTS"] for c in ("STN", "CIA", "TRN", "AYT")}
+        day = lambda n, d=D: (date.fromisoformat(d) + timedelta(days=n)).isoformat()    # noqa: E731
+        asked = []
+
+        def fetch(_, f, **kw):
+            out, back = f.flight_segments
+            asked.append((out.travel_date, back.travel_date, len(out.arrival_airport)))
+            if out.travel_date == day(-1):
+                raise SearchParseError("x")
+            return {day(2): [flight(30, b=Airport.CIA)], day(3): [flight(20, b=Airport.CIA)]}.get(out.travel_date)
+        q = query(mode="explore", flex=3, region="SOUTHERN_EUROPE", round_trip=True, **{"return": R})
+        with mock.patch.object(search.SearchFlights, "_fetch_flights", autospec=True, side_effect=fetch):
+            r = search.run(q, known=known)
+        self.assertEqual({a[:2] for a in asked}, {(day(n), day(n, R)) for n in range(-3, 4)})
+        self.assertEqual({a[2] for a in asked}, {2})        # Rome and Turin, not London or Antalya
+        rome, = r["places"]
+        self.assertEqual((rome["name"], rome["price"], rome["depart"], rome["return"]), ("Rome", 20, day(3), day(3, R)))
+        self.assertEqual([(x["depart"], x["price"]) for x in rome["days"]], [(day(2), 30), (day(3), 20)])
+        self.assertEqual((r["missing"], r["checked"], len(r["days"])), ([], 2, 7))     # Turin may be on the failed day
+        self.assertIn("didn't load", r["note"])
+        self.assertEqual(search.normalize(q)["stops"], "NON_STOP")
+        self.assertEqual(search.normalize(search.normalize(q)), search.normalize(q))
+
+    def test_flexible_dates_limits(self):
+        soon = search.normalize(query(mode="explore", flex=3, depart=date.today().isoformat()))
+        self.assertEqual(len(search.shifts(soon, 3)), 4)       # nothing in the past
+        known = {c: ["VIE"] for c in routes.candidates(["VIE"])[0][:200]}
+        with mock.patch.object(search.SearchFlights, "_fetch_flights", return_value=[]) as f:
+            r = search.run(query(mode="explore", flex=3, origin="VIE"), known=known, learning=["VIE"])
+            n = f.call_count
+            self.assertTrue(search.run(query(mode="explore", flex=3, origin="VIE"), known=known, learning=["VIE"])["cached"])
+        self.assertEqual((n, len(r["days"])), (60, 3))
+        self.assertIn("too many places", r["note"])
+
+
 class Web(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

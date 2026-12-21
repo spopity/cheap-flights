@@ -20,7 +20,7 @@ const ahead = (n, from = new Date()) => { const d = new Date(from); d.setDate(d.
 const local = s => new Date(s.length === 10 ? s + "T12:00" : s);
 const dayText = (s, o = { weekday: "short", day: "numeric", month: "short" }) => local(s).toLocaleDateString("en-GB", o);
 const span = (a, b) => b ? `${dayText(a)} – ${dayText(b)}` : dayText(a);
-const duration = m => m == null ? "" : `${Math.floor(m / 60)} h ${pad(m % 60)} min`;
+const duration = m => m == null ? "" : `${Math.floor(m / 60)}\u00a0h\u00a0${pad(m % 60)}\u00a0min`;
 const stopsText = n => n == null ? "" : n === 0 ? "direct" : n === 1 ? "1 stop" : `${n} stops`;
 function money(v, cur) {
   if (v == null) return "no price";
@@ -129,13 +129,14 @@ function layout() {
   });
   $(".route").classList.toggle("wide", mode === "explore");
   $("#destination").hidden = mode === "explore" && F.region.value !== "OWN";
+  $("#flexhint").hidden = mode !== "explore" || F.flex.value === "0";
   const n = Object.entries(EXTRAS).filter(([k, v]) => F[k].value.trim() !== v && !F[k].closest("[hidden]")).length;
   $("#active").textContent = n ? `(${n} ${n === 1 ? "filter" : "filters"} on)` : "";
 }
 function fill(p) {
   mode = p.mode || "flights";
   origin.set(p.origin); destination.set(p.destination);
-  const base = { region: "DIRECT", depart: ahead(30), return: ahead(37), from_date: ahead(14), to_date: ahead(44), nights: 7, ...EXTRAS,
+  const base = { region: "DIRECT", flex: 0, depart: ahead(30), return: ahead(37), from_date: ahead(14), to_date: ahead(44), nights: 7, ...EXTRAS,
     adults: state.settings.adults, children: state.settings.children, cabin: state.settings.cabin, currency: state.settings.currency };
   for (const k of Object.keys(base)) F[k].value = [].concat(p[k] ?? base[k]).join(", ");
   F.round_trip.value = p.round_trip === false ? "" : "1";
@@ -144,7 +145,7 @@ function fill(p) {
 }
 function read() {
   const p = { mode, origin: origin.get(), destination: destination.get(), round_trip: !!F.round_trip.value, more: F.more.checked };
-  for (const k of ["region", "depart", "return", "from_date", "to_date", "nights", "adults", "children", "cabin", "currency", ...Object.keys(EXTRAS)]) p[k] = F[k].value;
+  for (const k of ["region", "flex", "depart", "return", "from_date", "to_date", "nights", "adults", "children", "cabin", "currency", ...Object.keys(EXTRAS)]) p[k] = F[k].value;
   return p;
 }
 $$(".tabs button").forEach(b => b.addEventListener("click", () => { mode = b.dataset.mode; layout(); }));
@@ -187,6 +188,7 @@ function heading(d, title, extra) {
     h("p", { class: "muted" }, `Prices from ${t}. `, d.cached ? h("a", { href: "#", onclick: e => { e.preventDefault(); search(true); } }, "Check again") : "")), extra),
     d.note ? h("p", { class: "muted" }, d.note) : ""].flat().filter(Boolean);
 }
+const badge = n => n == null ? "" : h("span", { class: "badge" + (n ? " change" : "") }, stopsText(n));
 const people = q => { const n = q.adults + q.children; return n > 1 ? ` for ${n} people` : ""; };
 const route = q => `${q.origin.join(", ")} → ${q.destination.join(", ")}`;
 
@@ -201,12 +203,13 @@ function drawFlights(d) {
   const way = x => {
     const days = Math.round((local(x.arr.slice(0, 10)) - local(x.dep.slice(0, 10))) / 864e5);
     return h("div", { class: "way" }, h("b", {}, `${x.dep.slice(11, 16)} ${x.from} – ${x.arr.slice(11, 16)} ${x.to}`), days ? ` +${days} d` : "",
-      h("div", { class: "muted" }, [dayText(x.dep.slice(0, 10)), x.airlines.join(", "), stopsText(x.stops), duration(x.minutes),
-        x.self_transfer ? "change on your own" : ""].filter(Boolean).join(" · ")));
+      h("div", { class: "muted" }, [dayText(x.dep.slice(0, 10)), x.airlines.join(", "), duration(x.minutes),
+        x.self_transfer ? "change on your own" : ""].filter(Boolean).join(" · "), " ", badge(x.stops)));
   };
   function draw() {
     const key = sorts[pick.value][1];
-    list.replaceChildren(...[...d.flights].sort((a, b) => key(a) - key(b)).map(f => h("div", { class: "row" },
+    const low = Math.min(...d.flights.map(f => f.price ?? 1e12));
+    list.replaceChildren(...[...d.flights].sort((a, b) => key(a) - key(b)).map(f => h("div", { class: "row" + (f.price === low ? " best" : "") },
       h("div", {}, f.parts.map(way)),
       h("div", { class: "price" }, h("b", {}, money(f.price, f.currency)), outside(f.link, "Book")),
       h("details", {}, h("summary", {}, "Flight details"), h("ul", {}, f.parts.flatMap(x => x.legs).map(l =>
@@ -269,16 +272,29 @@ function drawPlaces(d) {
     search();
     results.scrollIntoView({ behavior: "smooth", block: "start" });
   };
-  const all = q.region === "DIRECT";
+  const all = q.region === "DIRECT" || q.flex > 0, low = d.places[0]?.price;
   const where = p => { const c = p.country || airport(p.airport)?.country; return c && c !== (p.name || cityOf(p.airport)) ? c : ""; };
-  results.replaceChildren(...heading(d, `From ${q.origin.join(", ")}, ${span(q.depart, q.return)}`),
-    h("p", { class: "muted" }, `${d.places.length} of ${d.checked} ${all ? "places with direct flights have them" : "places have flights"} on exactly these dates${d.places.length ? `. Cheapest first, total price${people(q)}` : ""}.`),
-    ...d.places.map(p => h("div", { class: "row" },
+  const open = (p, day = p) => searchFor(q, { origin: [day.from], destination: [day.airport], depart: day.depart, return: day.return });
+  const strip = p => h("div", { class: "days" }, d.days.map(s => {   // one cell per departure day
+    const x = p.days.find(o => o.depart === s), name = dayText(s, { weekday: "short", day: "numeric" });
+    return x ? h("button", { type: "button", class: "day" + (x.price === p.price ? " low" : ""), "aria-label": `${span(x.depart, x.return)}, ${money(x.price, p.currency)}`,
+      onclick: () => open(p, x) }, name, h("b", {}, money(x.price, p.currency))) : h("span", { class: "day" }, name, h("b", { "aria-label": "no flight found" }, "–"));
+  }));
+  const when = q.flex ? (d.days.length > 1 ? `leaving ${span(d.days[0], d.days.at(-1))}` : `leaving ${dayText(d.days[0])}`) : "on exactly these dates";
+  const nights = q.return ? Math.round((local(q.return) - local(q.depart)) / 864e5) : 0;
+  const title = q.flex ? `From ${q.origin.join(", ")}, ${dayText(q.depart)} ± ${q.flex} ${q.flex === 1 ? "day" : "days"}, ${q.return ? `${nights} ${nights === 1 ? "night" : "nights"}` : "one way"}`
+    : `From ${q.origin.join(", ")}, ${span(q.depart, q.return)}`;
+  results.replaceChildren(...heading(d, title),
+    h("p", { class: "muted" }, `${d.places.length} of ${d.checked} ${q.region === "OWN" && q.flex ? "places have direct flights" : all ? "places with direct flights have them" : "places have flights"} ${when}${d.places.length ? `. Cheapest first, total price${people(q)}` : ""}.`),
+    q.flex ? "" : h("p", {}, h("button", { type: "button", class: "soft", onclick: () => { fill({ ...q, flex: 3 }); search(); } }, "Look 3 days either side"),
+      q.region === "DIRECT" ? "" : h("span", { class: "muted" }, " direct flights only")),
+    ...d.places.map(p => h("div", { class: "row" + (p.price === low ? " best" : "") },
       h("div", {}, h("b", {}, p.name || cityOf(p.airport)), where(p) ? `, ${where(p)}` : "",
-        h("div", { class: "muted" }, [`${p.from} → ${p.airport}`, p.airline, stopsText(p.stops), duration(p.minutes)].filter(Boolean).join(" · "))),
-      h("div", { class: "price" }, h("b", {}, money(p.price, p.currency)),
-        h("button", { type: "button", onclick: () => searchFor(q, { origin: [p.from], destination: [p.airport] }) }, "See flights")))),
-    d.missing.length ? h("details", { open: d.places.length < 5 }, h("summary", {}, all ? `${d.missing.length} places with direct flights on other days` : `${d.missing.length} places without flights on these dates`),
+        h("div", { class: "muted" }, [`${p.from} → ${p.airport}`, p.airline, duration(p.minutes)].filter(Boolean).join(" · "), " ", badge(p.stops)),
+        q.flex ? h("div", { class: "when" }, span(p.depart, p.return)) : ""),
+      h("div", { class: "price" }, h("b", {}, money(p.price, p.currency)), h("button", { type: "button", onclick: () => open(p) }, "See flights")),
+      p.days && d.days.length > 1 ? strip(p) : "")),
+    d.missing.length ? h("details", { open: d.places.length < 5 }, h("summary", {}, q.region !== "OWN" && all ? `${d.missing.length} places with direct flights on other days` : `${d.missing.length} places without flights on these dates`),
       h("p", { class: "muted" }, "Tap one to find its cheapest day within two weeks of your date."),
       h("div", { class: "missing" }, d.missing.map(p => h("button", { type: "button", onclick: () => around(p) }, p.name || codes(p.airports))))) : "");
 }

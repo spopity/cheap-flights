@@ -1,4 +1,6 @@
 """The cities an "Anywhere" search looks at. Each line is one request to Google, whatever its number of airports (max 6)."""
+import json
+import os
 
 NORTH = """London,United Kingdom,STN LTN LGW LHR|Manchester,United Kingdom,MAN|Leeds,United Kingdom,LBA
 Birmingham,United Kingdom,BHX|Edinburgh,United Kingdom,EDI GLA|Dublin,Ireland,DUB|Paris,France,CDG ORY BVA
@@ -57,3 +59,19 @@ REGIONS["ANYWHERE"] = REGIONS["EUROPE"] + [p for r in ("ASIA", "AFRICA", "NORTH_
                                            for p in REGIONS[r] if p[0] in _far]
 
 CITIES = {code: (name, country) for r in REGIONS.values() for name, country, codes in r for code in codes}
+
+with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static", "airports.json"), encoding="utf-8") as f:
+    COUNTRY = {a[0]: a[3] for a in json.load(f)}
+ALSO = {"EUROPE": {"Bosnia and Herzegovina", "Kosovo", "Luxembourg", "Moldova", "Slovenia", "Czech Republic"},
+        "SOUTHERN_EUROPE": {"Bosnia and Herzegovina", "Kosovo", "Slovenia"},
+        "ASIA": {"Azerbaijan", "Saudi Arabia", "Kazakhstan", "Uzbekistan", "Kuwait", "Bahrain", "Oman", "Iraq", "Lebanon"},
+        "AFRICA": {"Algeria", "Ethiopia"}}
+
+
+def in_region(airports, region):
+    """The airports in a region, also those that aren't in the lists above."""
+    if region in ("DIRECT", "ANYWHERE"):
+        return list(airports)
+    listed = {c for _, _, codes in REGIONS[region] for c in codes}
+    countries = {country for _, country, _ in REGIONS[region]} | ALSO.get(region, set())
+    return [a for a in airports if a in listed or (a not in CITIES and COUNTRY.get(a) in countries)]

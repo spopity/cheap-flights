@@ -3,7 +3,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, timedelta
 
 from fli.core.builders import build_date_search_segments, build_flight_segments, build_time_restrictions
 from fli.core.links import google_flights_url
@@ -16,7 +16,7 @@ from fli.search.exceptions import (SearchClientError, SearchConnectionError, Sea
                                    SearchRejectedError, SearchTimeoutError)
 from pydantic import ValidationError
 
-from .places import CITIES, REGIONS
+from .places import CITIES, REGIONS, in_region
 
 MODES = ("flights", "dates", "explore")
 CABINS = ("ECONOMY", "PREMIUM_ECONOMY", "BUSINESS", "FIRST")
@@ -24,7 +24,9 @@ STOPS = ("ANY", "NON_STOP", "ONE_STOP", "TWO_PLUS_STOPS")
 MAX_DATES = 62          # every date costs one page from Google
 MAX_AIRPORTS = 6
 MAX_PLACES = 40         # in an own list for "Anywhere"
-GIVE_UP = 6             # failed requests, with none that worked
+MAX_FLEX = 3
+MAX_REQUESTS = 80       # in one flexible search; many more and Google starts sending empty answers
+GIVE_UP = 6             # failed requests, when most fail
 WORKERS = 4             # gentler than the library's 10, so Google is less likely to block the home address
 RETRY_WAIT = 2
 CACHE_SECONDS = 1800
@@ -129,7 +131,8 @@ def normalize(p):
         raise Bad("At most 9 travellers")
     if mode == "explore":
         out["region"] = choice(p, "region", ("DIRECT", *REGIONS, "OWN"), "DIRECT")
-        if out["region"] == "DIRECT":
+        out["flex"] = whole(p, "flex", "Flexible days", 0, MAX_FLEX, 0)
+        if out["region"] == "DIRECT" or out["flex"]:
             out["stops"] = "NON_STOP"
     if mode != "explore" or out["region"] == "OWN":
         out["destination"] = codes(p.get("destination"), "To", MAX_PLACES if mode == "explore" else MAX_AIRPORTS)
@@ -268,74 +271,109 @@ def one_page(filters, cur):
     return SearchFlights()._fetch_flights(filters, currency=cur, language=None, country=None, capture_session=False) or []
 
 
+def shifts(q, flex):
+    """The (departure, return) pairs to look at, nearest to the asked dates first. The number of nights stays the same."""
+    out = []
+    for n in sorted(range(-flex, flex + 1), key=lambda n: (abs(n), n)):
+        a, b = [date.fromisoformat(d) + timedelta(days=n) if d else None for d in (q["depart"], q.get("return"))]
+        if a >= date.today():
+            out.append((a.isoformat(), b.isoformat() if b else None))
+    return out
+
+
 def explore(q, known, learning):
-    """The lowest price per place on exactly these dates. (Google's own Explore often refuses to answer, and lists only
-    famous cities, without prices, for a small airport.)"""
-    here = set(q["origin"])
-    if q["region"] == "DIRECT":
-        served = sorted(set(known) - here)
+    """The lowest price per place on these dates, or a few days either side. (Google's own Explore often refuses to answer,
+    and lists only famous cities, without prices, for a small airport.)"""
+    here, flex, note = set(q["origin"]), q["flex"], ""
+    days = shifts(q, flex)
+    grouped = q["region"] == "DIRECT" or bool(q["flex"])    # only direct flights: up to 10 airports fit in one request
+    if grouped:
+        served = sorted(set(q["destination"] if q["region"] == "OWN" else in_region(known, q["region"])) - here)
         places = [("", "", served[i::-(-len(served) // 10)]) for i in range(-(-len(served) // 10))]
+        while flex and len(days) * len(places) > MAX_REQUESTS:
+            flex -= 1
+            days = shifts(q, flex)
+        if flex < q["flex"]:
+            note = (f"There are too many places to look at all those days, so this covers {dates_text(days)}. "
+                    "Choose fewer airports to leave from, or a smaller area, for the rest. ")
     elif q["region"] == "OWN":
         places = [("", "", [c]) for c in q["destination"]]
     else:
         places = [p for p in REGIONS[q["region"]] if not here & set(p[2])]
     state = {"ok": 0, "errors": []}
 
-    def look(place):
-        name, country, airports = place
-        if not state["ok"] and len(state["errors"]) >= GIVE_UP:
-            return place, [], True        # Google isn't answering at all; don't ask 80 more times
-        segments, trip = build_flight_segments(resolve_airports(",".join(q["origin"])), resolve_airports(",".join(airports)),
-                                               q["depart"], q.get("return"), window(q))
+    def look(job):
+        (depart, back), place = job
+        if len(state["errors"]) >= GIVE_UP and len(state["errors"]) > state["ok"]:
+            return job, [], True        # Google isn't answering; don't ask 80 more times
+        segments, trip = build_flight_segments(resolve_airports(",".join(q["origin"])),
+                                               resolve_airports(",".join(place[2])), depart, back, window(q))
         filters = FlightSearchFilters(trip_type=trip, flight_segments=segments, **common(q))
         try:
             found = patient(lambda: one_page(filters, q["currency"]))
         except SearchClientError as e:
             state["errors"].append(e)
-            return place, [], True
+            return job, [], True
         state["ok"] += 1
-        return place, sorted((f for f in found if f.price is not None), key=lambda f: f.price), False
+        return job, sorted((f for f in found if f.price is not None), key=lambda f: f.price), False
 
     with ThreadPoolExecutor(WORKERS) as pool:
-        answers = list(pool.map(look, places))
+        answers = list(pool.map(look, [(d, p) for d in days for p in places]))
     if not state["ok"] and state["errors"]:
         raise state["errors"][0]
     rows, missing, failed = [], [], 0
-    def row(name, country, f):
+
+    def row(name, country, f, day):
         x = part(f)
         return {"name": name, "country": country, "airport": x["to"], "from": x["from"], "price": f.price,
                 "currency": f.currency or q["currency"], "airline": ", ".join(x["airlines"]), "stops": x["stops"],
-                "minutes": x["minutes"]}
+                "minutes": x["minutes"], "depart": day[0], "return": day[1]}
 
-    if q["region"] == "DIRECT":     # requests are groups of airports here; put them back together by city
-        cheapest, elsewhere = {}, {}
-        for _, found, error in answers:
+    if grouped:     # put the airports back together by city
+        city = lambda code: CITIES.get(code, (code, ""))            # noqa: E731
+        name = lambda c: c[0] if c[1] else ""  # noqa: E731  (the page knows the names of other airports)
+        airports, unsure, best = {}, set(), {}
+        for code in served:
+            airports.setdefault(city(code), []).append(code)
+        for (day, place), found, error in answers:
+            if error:
+                failed += len(place[2])
+                unsure.update(city(c) for c in place[2])
             for f in found:
-                city = CITIES.get(iata(f.legs[-1].arrival_airport), (iata(f.legs[-1].arrival_airport), ""))
-                if city not in cheapest or f.price < cheapest[city].price:
-                    cheapest[city] = f
-        for (_, _, airports), _, error in answers:
-            failed += len(airports) if error else 0
-            for code in () if error else airports:
-                elsewhere.setdefault(CITIES.get(code, (code, "")), []).append(code)
-        name = lambda city: city[0] if city[1] else ""  # noqa: E731  (the page knows the names of other airports)
-        rows = [row(name(k), k[1], f) for k, f in cheapest.items()]
-        missing = [{"name": name(k), "airports": v[:MAX_AIRPORTS]} for k, v in sorted(elsewhere.items()) if k not in cheapest]
+                per_day = best.setdefault(city(iata(f.legs[-1].arrival_airport)), {})
+                if day not in per_day or f.price < per_day[day].price:
+                    per_day[day] = f
+        for c, per_day in best.items():
+            options = [row(name(c), c[1], f, day) for day, f in per_day.items()]
+            top = min(options, key=lambda r: r["price"])            # the nearest day, if the price is the same
+            rows.append({**top, "days": sorted(({k: r[k] for k in ("depart", "return", "price", "from", "airport")}
+                                                for r in options), key=lambda r: r["depart"])} if q["flex"] else top)
+        missing = [{"name": name(c), "airports": v[:MAX_AIRPORTS]} for c, v in sorted(airports.items())
+                   if c not in best and c not in unsure]
+        total = len(set(airports) | set(best))
     else:
-        for (name, country, airports), found, error in answers:
+        for (day, (name, country, airports)), found, error in answers:
             if found:
-                rows.append(row(name, country, found[0]))
+                rows.append(row(name, country, found[0], day))
             elif error:
                 failed += 1
             else:
                 missing.append({"name": name, "airports": airports})
+        total = len(rows) + len(missing) + failed
     rows.sort(key=lambda r: r["price"])
-    total = len(rows) + len(missing) + (failed if q["region"] != "DIRECT" else 0)
-    note = f"{failed} places didn't load; search again to retry." if failed else ""
-    if q["region"] == "DIRECT" and learning:
+    if failed:
+        note += ("Some days didn't load, so flights may be missing; search again to retry." if q["flex"] else
+                 f"{failed} places didn't load; search again to retry.")
+    if grouped and q["region"] != "OWN" and learning:
         note = (f"Still finding out which direct flights {', '.join(learning)} has (only done for home airports), so places "
                 "may be missing. " + note)
-    return {"places": rows, "missing": missing, "checked": total, "partial": bool(failed or learning), "note": note}
+    return {"places": rows, "missing": missing, "checked": total, "partial": bool(failed), "note": note.strip(),
+            "days": sorted(d[0] for d in days)}
+
+
+def dates_text(days):
+    a, b = [date.fromisoformat(d) for d in (min(days)[0], max(days)[0])]
+    return f"departures from {a.day} {a:%b} to {b.day} {b:%b}" if a != b else f"only {a.day} {a:%b}"
 
 
 # --- running --------------------------------------------------------------------------------------------------------
@@ -365,6 +403,8 @@ def run(p, fresh=False, known=None, learning=()):
     if (q.get("depart") or q["from_date"]) < date.today().isoformat():
         raise Bad("These dates have passed; choose new ones")
     key = repr(sorted(q.items()))
+    if q["mode"] == "explore":      # the answer also depends on which routes we know
+        key += repr((sorted(known or {}), list(learning)))
     hit = None if fresh else cached(key)
     if hit:
         return {**hit, "cached": True}
