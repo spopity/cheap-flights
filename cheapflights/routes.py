@@ -1,7 +1,8 @@
 """Learns which places have direct flights from the home airports, by asking Google in the background.
 
-There is no free up-to-date list of routes. One request can cover 10 destinations, so a sample week costs about 600 small
-requests, spread over some minutes. Three sample weeks through the year catch summer and winter routes."""
+There is no free up-to-date list of routes. One request can cover 10 destinations, so a sample week costs about 450 small
+requests. Asked quickly, Google starts sending empty answers (also to the page's own searches), so this goes slowly and
+carries on where it stopped. Three sample weeks through the year catch summer and winter routes."""
 import json
 import logging
 import math
@@ -20,7 +21,11 @@ REFRESH = 21 * 86400            # look at each sample week again after this
 FORGET = 100 * 86400            # a route not seen for this long is gone
 GROUP = 10                      # Google refuses 20 destinations in one request
 FAR_DAYS = (2, 5)               # long-haul airports are only checked on Wednesday and Saturday
-PAUSE = 0.5
+PAUSE = 6                       # seconds between requests
+REST = 2 * 3600                 # after Google stopped answering
+STOP_AFTER = 3                  # failures in a row
+HUBS = set("""ICN NRT HND KIX PEK PKX PVG CAN SZX CTU TFU CKG XIY HKG TPE BKK HKT SIN KUL SGN HAN DPS MLE CMB DEL BOM MRU ZNZ NBO
+JNB CPT EWR JFK BOS PHL IAD ORD ATL MIA MCO DFW LAX SFO YYZ YUL YVR CUN PUJ HAV GRU GIG EZE BOG""".split())
 
 with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static", "airports.json"), encoding="utf-8") as f:
     AIRPORTS = {a[0]: a for a in json.load(f)}
@@ -38,9 +43,9 @@ def candidates(origins):
         d = min((km(o, code) for o in origins if o in AIRPORTS), default=1e9)
         if code in origins or d < 50:
             continue
-        if (a[4] == 2 and d < 5000) or (a[4] == 1 and d < 2500):
+        if (a[4] == 2 and d < 5000) or (a[4] == 1 and d < 1500):
             near.append(code)
-        elif a[4] == 2 and d < 12500:
+        elif code in HUBS:
             far.append(code)
     return near, far
 
@@ -49,6 +54,7 @@ def init(path):
     with storage.connect(path) as c:
         c.execute("CREATE TABLE IF NOT EXISTS routes(origin TEXT, dest TEXT, seen REAL NOT NULL, PRIMARY KEY(origin,dest))")
         c.execute("CREATE TABLE IF NOT EXISTS scans(origin TEXT, weeks INTEGER, at REAL NOT NULL, PRIMARY KEY(origin,weeks))")
+        c.execute("CREATE TABLE IF NOT EXISTS progress(id INTEGER PRIMARY KEY CHECK(id=1), job TEXT NOT NULL, done INTEGER NOT NULL)")
 
 
 def known(c, origins):
@@ -81,26 +87,36 @@ def scan(path, weeks, origins, pause=PAUSE):
     day = date.today() + timedelta(weeks=weeks)
     monday = day - timedelta(days=day.weekday())
     near, far = candidates(origins)
-    log.info("looking for direct routes from %s in the week of %s", ", ".join(origins), monday)
+    pages = [(monday + timedelta(days=n), todo[i:i + GROUP]) for n in range(7)
+             for todo in [near + (far if n in FAR_DAYS else [])] for i in range(0, len(todo), GROUP)]
+    job = json.dumps([weeks, origins, len(pages)])
+    with storage.connect(path) as c:
+        row = c.execute("SELECT done FROM progress WHERE job=?", (job,)).fetchone()
+    start = row["done"] if row else 0
+    log.info("looking for direct routes from %s in the week of %s, request %d of %d", ", ".join(origins), monday, start + 1, len(pages))
     failures = 0
-    for n in range(7):
-        todo = near + (far if n in FAR_DAYS else [])
-        found = set()
-        for i in range(0, len(todo), GROUP):
-            try:
-                for f in search.direct(origins, todo[i:i + GROUP], (monday + timedelta(days=n)).isoformat()):
-                    found.add((search.iata(f.legs[0].departure_airport), search.iata(f.legs[-1].arrival_airport)))
-                failures = 0
-            except SearchClientError as e:
-                failures += 1
-                if failures >= 5:
-                    log.warning("route search stopped, Google isn't answering: %s", e)
-                    return False
-            time.sleep(pause)
+    for i in range(start, len(pages)):
+        day_, group = pages[i]
+        try:
+            found = {(search.iata(f.legs[0].departure_airport), search.iata(f.legs[-1].arrival_airport))
+                     for f in search.direct(origins, group, day_.isoformat())}
+            failures = 0
+        except SearchClientError as e:
+            failures += 1
+            if failures >= STOP_AFTER:
+                with storage.connect(path) as c:
+                    c.execute("INSERT OR REPLACE INTO progress VALUES(1,?,?)", (job, i + 1 - failures))
+                log.warning("route search paused at request %d of %d, Google isn't answering: %s", i + 1, len(pages), e)
+                return False
+            found = set()
         with storage.connect(path) as c:
             c.executemany("INSERT OR REPLACE INTO routes VALUES(?,?,?)", [(o, d, time.time()) for o, d in found if o in origins])
+            if not failures:
+                c.execute("INSERT OR REPLACE INTO progress VALUES(1,?,?)", (job, i + 1))
+        time.sleep(pause)
     with storage.connect(path) as c:
         c.executemany("INSERT OR REPLACE INTO scans VALUES(?,?,?)", [(o, weeks, time.time()) for o in origins])
+        c.execute("DELETE FROM progress")
         log.info("direct destinations known: %s", {o: len(known(c, [o])) for o in origins})
     return True
 
@@ -118,7 +134,7 @@ class Learner(threading.Thread):
                 with storage.connect(self.path) as c:
                     job = due(c)
                 if job:
-                    wait = 5 if scan(self.path, *job) else 6 * 3600
+                    wait = 5 if scan(self.path, *job) else REST
             except Exception:
                 log.exception("route search failed")
             self.wake.wait(wait)

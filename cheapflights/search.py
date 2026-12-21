@@ -26,6 +26,7 @@ MAX_AIRPORTS = 6
 MAX_PLACES = 40         # in an own list for "Anywhere"
 GIVE_UP = 6             # failed requests, with none that worked
 WORKERS = 4             # gentler than the library's 10, so Google is less likely to block the home address
+RETRY_WAIT = 2
 CACHE_SECONDS = 1800
 CACHE_SIZE = 200
 WAIT_SECONDS = 60       # for a search started by someone else
@@ -162,6 +163,15 @@ def normalize(p):
 
 # --- writing the answers --------------------------------------------------------------------------------------------
 
+def patient(ask):
+    """Google sometimes sends an empty shell instead of results; asking once more usually helps."""
+    try:
+        return ask()
+    except SearchParseError:
+        time.sleep(RETRY_WAIT)
+        return ask()
+
+
 def iata(member):
     return member.name.removeprefix("_")
 
@@ -202,7 +212,7 @@ def flights(q):
                                            q["depart"], q.get("return"), window(q))
     filters = FlightSearchFilters(trip_type=trip, flight_segments=segments, **common(q))
     client = SearchFlights()
-    found = client.search(filters, top_n=10 if q.get("more") else 5, currency=q["currency"]) or []
+    found = patient(lambda: client.search(filters, top_n=10 if q.get("more") else 5, currency=q["currency"])) or []
     rows = []
     for f in found:
         parts = f if isinstance(f, tuple) else (f,)
@@ -279,7 +289,7 @@ def explore(q, known, learning):
                                                q["depart"], q.get("return"), window(q))
         filters = FlightSearchFilters(trip_type=trip, flight_segments=segments, **common(q))
         try:
-            found = one_page(filters, q["currency"])
+            found = patient(lambda: one_page(filters, q["currency"]))
         except SearchClientError as e:
             state["errors"].append(e)
             return place, [], True

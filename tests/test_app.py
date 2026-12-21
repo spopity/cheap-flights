@@ -16,6 +16,7 @@ from fli.search.exceptions import SearchParseError, SearchRejectedError, SearchT
 from cheapflights import routes, search, storage
 from cheapflights.web import make_server
 
+search.RETRY_WAIT = 0
 D = (date.today() + timedelta(days=40)).isoformat()
 R = (date.today() + timedelta(days=47)).isoformat()
 
@@ -121,7 +122,7 @@ class Run(unittest.TestCase):
         with mock.patch.object(search.SearchFlights, "_fetch_flights", side_effect=SearchParseError("x")) as f, \
                 self.assertRaises(search.Upstream):
             search.run(query(mode="explore", region="ANYWHERE"))
-        self.assertLess(f.call_count, 12)
+        self.assertLess(f.call_count, 24)
 
     def test_places(self):
         for region, places in search.REGIONS.items():
@@ -141,20 +142,41 @@ class Routes(unittest.TestCase):
 
     def test_scan_then_nothing_due_until_next_week_or_new_home(self):
         self.assertTrue({"STN", "CIA", "SKP", "AYT", "DXB"} <= set(routes.candidates(["BTS"])[0]))
-        self.assertIn("BKK", routes.candidates(["BTS"])[1])
+        near, far = routes.candidates(["BTS"])
+        self.assertIn("BKK", far)
+        self.assertLess(7 * len(near) + 2 * len(far), 6000)     # a tenth of this is the number of requests
+        few = mock.patch.object(routes, "candidates", return_value=(["STN", *near[:14]], far[:10]))
+        few.start()
+        self.addCleanup(few.stop)
         with mock.patch.object(search, "direct", side_effect=lambda o, d, day: [flight(9)] if "STN" in d else []) as f, \
                 storage.connect(self.db) as c:
             self.assertEqual(routes.due(c), (4, ["BTS"]))
             self.assertTrue(routes.scan(self.db, 4, ["BTS"], pause=0))
             self.assertLessEqual(max(len(x.args[1]) for x in f.call_args_list), 10)
-            self.assertLess(f.call_count, 900)
+            self.assertEqual(f.call_count, 7 * 2 + 2)
             self.assertEqual(routes.known(c, ["BTS", "VIE"]), {"STN": ["BTS"]})
             self.assertEqual((routes.due(c), routes.unfinished(c, ["BTS"])), ((28, ["BTS"]), ["BTS"]))
 
     def test_scan_stops_when_blocked(self):
         with mock.patch.object(search, "direct", side_effect=SearchParseError("x")) as f, storage.connect(self.db) as c:
             self.assertFalse(routes.scan(self.db, 4, ["BTS"], pause=0))
-            self.assertEqual((f.call_count, routes.due(c)), (5, (4, ["BTS"])))
+            self.assertEqual((f.call_count, routes.due(c)), (3, (4, ["BTS"])))
+
+    def test_scan_carries_on_where_it_stopped(self):
+        asked = []
+
+        def answer(origins, group, day):
+            asked.append((day, tuple(group)))
+            if len(asked) in (21, 22, 23):
+                raise SearchParseError("x")
+            return []
+        near = routes.candidates(["BTS"])[0][:50]
+        with mock.patch.object(search, "direct", side_effect=answer), \
+                mock.patch.object(routes, "candidates", return_value=(near, [])):
+            self.assertFalse(routes.scan(self.db, 4, ["BTS"], pause=0))
+            self.assertTrue(routes.scan(self.db, 4, ["BTS"], pause=0))
+        self.assertEqual(asked[23:26], asked[20:23])        # the failed ones again, not the first twenty
+        self.assertEqual(len(asked) - 3, len(set(asked)))
 
     def test_direct_search_asks_only_for_known_routes(self):
         known = {c: ["BTS"] for c in "STN LTN CIA FCO SKP PRN AGA GYD KSC SAW AYT TIA".split()}

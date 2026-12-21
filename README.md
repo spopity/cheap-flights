@@ -9,7 +9,8 @@ A small web page for finding cheap flights, for the home network. It uses [fli](
   cities (`cheapflights/places.py`) that may need a change.
 
 Which places have direct flights is learned in the background for the home airports (`cheapflights/routes.py`): three
-sample weeks, 4, 16 and 28 weeks ahead, each checked again every 3 weeks. A new home airport takes about half an hour.
+sample weeks, 4, 16 and 28 weeks ahead, each checked again every 3 weeks. A new home airport
+takes a few hours: Google sends empty answers when asked faster.
 
 Home airports and other defaults are set with the button at the top right; every search can use different ones. Searches
 can be saved by name. Both are stored on the server, so all devices share them.
