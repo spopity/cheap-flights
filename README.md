@@ -41,3 +41,7 @@ Tests (offline): `.venv/bin/python -m unittest discover`.
 - Prices exclude bags. Multi-city searches and bag filters aren't possible with fli at the moment.
 - `static/airports.json` comes from [OurAirports](https://ourairports.com/data/) (public domain); rebuild it with
   `tools/build_airports.py`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
